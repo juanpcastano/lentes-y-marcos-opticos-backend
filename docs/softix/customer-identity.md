@@ -168,6 +168,11 @@ Verificación en sandbox (2026-11-26):
 Cambiar el teléfono exige re-verificación. Cambiar el documento exige
 intervención del personal.
 
+Una edición exitosa inicia un cooldown de 7 días (`last_profile_edit_at`). La
+primera edición no espera y los intentos fallidos no inician el cooldown. Mientras
+está activo, el autoservicio responde `429` y la interfaz muestra la fecha de la
+próxima edición junto con el canal de contacto para cambios urgentes.
+
 ## 5. Modelo local
 
 La cuenta local queda mínima. El perfil vive en Softix.
@@ -182,6 +187,7 @@ La cuenta local queda mínima. El perfil vive en Softix.
 - `consent_version`, `consent_at`, `consent_ip`
 - `is_admin`
 - `created_at`, `updated_at`, `last_login_at`
+- `last_profile_edit_at` (última edición exitosa; controla el cooldown de 7 días)
 
 No se guardan nombre, email, contraseña ni `google_sub`. La base impone
 `softix_client_id NOT NULL` y `softix_linked_at NOT NULL`: no puede existir una
@@ -240,8 +246,8 @@ Solo el mapeo. Sin nombre, documento ni dirección.
 
 Registra cada intento de escritura en la ficha de Softix. Se guarda en una
 transacción independiente para que el límite de 3/hora cuente también los
-intentos que luego fallan en Softix. Los eventos con más de 7 días se eliminan
-con una limpieza diaria.
+intentos que luego fallan en Softix; esos fallos no activan el cooldown de
+edición. Los eventos con más de 7 días se eliminan con una limpieza diaria.
 
 ### `softix_index_runs`
 
@@ -296,7 +302,8 @@ verificar el total; no debe asumir que las páginas son consistentes.
 | Verificación de código | 5 intentos; expira en 10 min; un solo uso |
 | Reto de documento | 3 intentos por reto; cada reto expira en 15 min; 3 fallos acumulados en una hora remiten a personal |
 | Búsqueda de documento | 5 consultas por verificación (`document_lookup_attempts`) |
-| Crear/actualizar ficha | 3/hora por teléfono/usuario; cuentan los intentos, aunque Softix falle |
+| Escritura de ficha | 3 intentos/hora por teléfono/usuario; cuentan los intentos, aunque Softix falle |
+| Edición de datos personales | 1 cambio exitoso cada 7 días por usuario; la primera edición no espera |
 | Gasto de WhatsApp | 500 OTP/día por defecto; alerta a 400 y se bloquea la solicitud 501 |
 
 Además:
@@ -312,7 +319,11 @@ Además:
   límites por teléfono, IP y el captcha;
 - la escritura de ficha se registra en `softix_write_events` antes de llamar a
   Softix; un fallo posterior no borra el intento ni permite reintentar sin
-  límite.
+  límite;
+- el cooldown de edición se guarda en `users.last_profile_edit_at` y solo se
+  actualiza después de una escritura exitosa. La fila del usuario se bloquea
+  durante la operación para que dos solicitudes simultáneas no puedan editar
+  dos veces; una edición fallida no inicia el cooldown.
 
 ### Alertas
 
@@ -411,8 +422,10 @@ se usó únicamente para pruebas de contrato.
 - `POST /api/auth/logout` — revoca la sesión.
 - `GET /api/users/me` — datos mínimos de la cuenta.
 - `GET /api/users/me/softix/profile` — ficha editable, sin documento completo
-  ni `softixClientId`.
-- `PUT /api/users/me/softix/profile` — actualiza solo la lista blanca.
+  ni `softixClientId`; incluye `nextEditAllowedAt` cuando el cooldown está activo.
+- `PUT /api/users/me/softix/profile` — actualiza solo la lista blanca. Una
+  edición exitosa inicia un cooldown de 7 días; dentro del cooldown responde
+  `429`.
 - `POST /api/admin/integration/softix/customers/index/refresh` — refresco
   manual del índice (solo ADMIN).
 
@@ -441,6 +454,7 @@ desarrollo y `captcha.mode=turnstile` en producción.
 | `SOFTIX_INDEX_SEED_ON_STARTUP` | Construir el índice al arrancar si está vacío |
 | `SOFTIX_INDEX_CRON` | Cron del refresco horario (por defecto `0 5 * * * *`) |
 | `SOFTIX_WRITE_EVENTS_CLEANUP_CRON` | Limpieza de eventos de escritura; por defecto `0 30 3 * * *` |
+| `SOFTIX_PROFILE_EDIT_COOLDOWN_DAYS` | Días de espera tras una edición exitosa del perfil; 7 por defecto |
 
 El índice también se puede refrescar a mano con
 `POST /api/admin/integration/softix/customers/index/refresh`.

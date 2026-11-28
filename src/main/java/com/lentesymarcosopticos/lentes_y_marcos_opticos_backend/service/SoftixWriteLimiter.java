@@ -39,7 +39,7 @@ public class SoftixWriteLimiter {
 				subjectKey, now.minusHours(1));
 		if (recent >= MAX_WRITES_PER_HOUR) {
 			throw new ApiException(HttpStatus.TOO_MANY_REQUESTS,
-					"Has hecho demasiados cambios en tu cuenta. Contáctanos.");
+					"Has intentado actualizar tus datos demasiadas veces. Espera un momento. Contáctanos.");
 		}
 
 		SoftixWriteEvent event = new SoftixWriteEvent();

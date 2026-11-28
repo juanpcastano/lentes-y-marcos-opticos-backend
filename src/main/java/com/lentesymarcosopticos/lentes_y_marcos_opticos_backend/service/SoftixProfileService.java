@@ -28,25 +28,31 @@ public class SoftixProfileService {
 	private final AuthService authService;
 	private final SoftixCustomerGateway gateway;
 	private final SoftixWriteLimiter writeLimiter;
+	private final ProfileEditCooldown editCooldown;
 
 	@Transactional(readOnly = true)
 	public SoftixProfileResponse getProfile() {
 		User user = requireLinked();
-		return gateway.toProfile(gateway.fetchCustomer(user.getSoftixClientId()));
+		SoftixProfileResponse profile = gateway
+				.toProfile(gateway.fetchCustomer(user.getSoftixClientId()));
+		return profile.withNextEditAllowedAt(editCooldown.nextEditAllowedAt(user));
 	}
 
 	@Transactional
 	public SoftixProfileResponse updateProfile(SoftixProfileUpdateRequest request) {
 		User user = requireLinked();
-		writeLimiter.checkAndRecord(user.getPhoneE164(),
+		User locked = editCooldown.lockAndCheck(user);
+		writeLimiter.checkAndRecord(locked.getPhoneE164(),
 				SoftixWriteLimiter.OPERATION_UPDATE);
 
-		CustomerResponse current = gateway.fetchCustomer(user.getSoftixClientId());
-		CustomerCreateRequest body = gateway.merge(current, request, user.getPhoneE164(),
-				user.getConsentAt() != null);
+		CustomerResponse current = gateway.fetchCustomer(locked.getSoftixClientId());
+		CustomerCreateRequest body = gateway.merge(current, request, locked.getPhoneE164(),
+				locked.getConsentAt() != null);
 
 		gateway.updateCustomer(current.documentId(), body);
-		return gateway.toProfile(body);
+		editCooldown.markSuccess(locked);
+		return gateway.toProfile(body)
+				.withNextEditAllowedAt(editCooldown.nextEditAllowedAt(locked));
 	}
 
 	@Transactional(readOnly = true)

@@ -67,4 +67,8 @@ public class User {
 
 	@Column(name = "last_login_at")
 	private LocalDateTime lastLoginAt;
+
+	/** Última edición exitosa del perfil; controla el cooldown de edición. */
+	@Column(name = "last_profile_edit_at")
+	private LocalDateTime lastProfileEditAt;
 }

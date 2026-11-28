@@ -53,7 +53,7 @@ class SoftixWriteLimiterTest {
 				SoftixWriteLimiter.OPERATION_LINK))
 				.isInstanceOfSatisfying(ApiException.class, ex -> {
 					assertThat(ex.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
-					assertThat(ex.getMessage()).contains("demasiados cambios");
+					assertThat(ex.getMessage()).contains("demasiadas veces");
 				});
 
 		verify(repository, never()).save(any(SoftixWriteEvent.class));
