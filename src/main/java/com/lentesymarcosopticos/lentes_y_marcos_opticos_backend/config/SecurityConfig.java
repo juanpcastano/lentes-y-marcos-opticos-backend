@@ -65,8 +65,8 @@ public class SecurityConfig {
 								"/api/auth/logout")
 						.permitAll()
 						.requestMatchers(HttpMethod.GET, "/api/products/**", "/api/categories/**",
-								"/api/brands/**", "/api/hero-slides", "/api/inventory/availability/**",
-								"/api/auth/phone/document-types")
+								"/api/brands/**", "/api/hero-slides", "/api/cities",
+								"/api/inventory/availability/**", "/api/auth/phone/document-types")
 						.permitAll()
 						.requestMatchers("/api/admin/**").hasRole("ADMIN")
 						.requestMatchers("/error").permitAll()
