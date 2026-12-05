@@ -1,14 +1,9 @@
 package com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.service;
 
-import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -20,15 +15,14 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.dto.AdminOrderDetailDto;
 import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.dto.AdminOrderSummaryDto;
-import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.dto.CheckoutItemRequest;
-import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.dto.CheckoutRequest;
-import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.dto.CheckoutResponse;
 import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.dto.OrderAddressDto;
 import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.dto.OrderDetailDto;
 import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.dto.OrderItemDto;
 import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.dto.OrderSummaryDto;
 import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.dto.PageResponse;
-import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.entity.Address;
+import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.entity.CheckoutSession;
+import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.entity.CheckoutSessionItem;
+import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.entity.CheckoutSessionStatus;
 import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.entity.DeliveryMethod;
 import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.entity.Order;
 import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.entity.OrderItem;
@@ -36,30 +30,22 @@ import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.entity.OrderStat
 import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.entity.Payment;
 import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.entity.PaymentProvider;
 import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.entity.PaymentStatus;
-import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.entity.Product;
-import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.entity.ProductImage;
-import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.entity.ProductStatus;
 import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.entity.User;
 import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.exception.ApiException;
-import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.repository.AddressRepository;
 import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.repository.OrderRepository;
 import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.repository.PaymentRepository;
-import com.lentesymarcosopticos.lentes_y_marcos_opticos_backend.repository.ProductRepository;
 
 import lombok.AllArgsConstructor;
 
 /**
- * Pedidos. En esta fase solo existe la lectura y el checkout simulado: no hay
- * endpoint público para crear pedidos sin un pago aprobado. La creación real
- * desde el webhook de Wompi se conectará en la Fase 5 reutilizando el snapshot
- * de líneas y entrega.
+ * Pedidos. La creación definitiva ocurre únicamente a partir de una sesión de
+ * checkout cuyo pago ya fue confirmado; la Fase 5 llamará al mismo método
+ * desde el webhook de Wompi.
  */
 @Service
 @AllArgsConstructor
 public class OrderService {
 
-	private static final BigDecimal SHIPPING_COST = BigDecimal.ZERO;
-	private static final String CURRENCY = "COP";
 	private static final int MAX_PAGE_SIZE = 100;
 	private static final Map<String, String> ADMIN_ORDER_SORT_FIELDS = Map.of(
 			"orderNumber", "orderNumber",
@@ -71,8 +57,6 @@ public class OrderService {
 			"createdAt", "createdAt");
 
 	private final OrderRepository orderRepository;
-	private final ProductRepository productRepository;
-	private final AddressRepository addressRepository;
 	private final PaymentRepository paymentRepository;
 	private final AuthService authService;
 
@@ -125,132 +109,81 @@ public class OrderService {
 	}
 
 	/**
-	 * Checkout simulado. El pedido se crea en el mismo instante en que se
-	 * confirma el pago mock, nunca antes. Cuando entre Wompi real, este método
-	 * se sustituye por la creación desde el webhook y el endpoint desaparece.
+	 * Crea el pedido y el pago aprobado a partir de una sesión validada. Es
+	 * idempotente por la referencia única del pago y por la sesión completada.
 	 */
 	@Transactional
-	public CheckoutResponse createMockPaidOrder(CheckoutRequest request) {
-		User user = authService.currentUser();
-		if (request.items() == null || request.items().isEmpty()) {
-			throw new ApiException(HttpStatus.BAD_REQUEST, "El carrito está vacío");
+	public Order createFromSession(CheckoutSession session, PaymentProvider provider,
+			String providerTransactionId, LocalDateTime paidAt) {
+		if (session.getCompletedOrder() != null) {
+			return session.getCompletedOrder();
 		}
-
-		List<UUID> productIds = request.items().stream()
-				.map(CheckoutItemRequest::productId)
-				.toList();
-		Set<UUID> uniqueIds = new HashSet<>(productIds);
-		if (uniqueIds.size() != productIds.size()) {
-			throw new ApiException(HttpStatus.BAD_REQUEST, "El carrito contiene productos duplicados");
+		if (session.getStatus() == CheckoutSessionStatus.COMPLETED) {
+			throw new ApiException(HttpStatus.CONFLICT,
+					"El pedido de esta sesión ya fue creado");
 		}
-
-		Map<UUID, Product> products = productRepository.findAllWithDetailsByIdIn(productIds).stream()
-				.collect(Collectors.toMap(Product::getId, Function.identity()));
-		if (products.size() != productIds.size()) {
+		if (session.getStatus() == CheckoutSessionStatus.CANCELLED) {
+			throw new ApiException(HttpStatus.CONFLICT,
+					"La sesión de checkout fue cancelada");
+		}
+		if (session.getItems() == null || session.getItems().isEmpty()) {
 			throw new ApiException(HttpStatus.BAD_REQUEST,
-					"Uno o más productos del carrito ya no existen");
+					"La sesión de checkout no tiene productos");
 		}
 
-		Address address = resolveAddress(request, user);
-		BigDecimal subtotal = BigDecimal.ZERO;
 		Order order = new Order();
-		order.setUser(user);
+		order.setUser(session.getUser());
 		order.setOrderNumber(nextOrderNumber());
 		order.setStatus(OrderStatus.PAID);
-		order.setDeliveryMethod(request.deliveryMethod());
-		order.setContactPhone(user.getPhoneE164());
-		order.setSoftixClientId(user.getSoftixClientId());
-		order.setCurrency(CURRENCY);
-		order.setPaidAt(LocalDateTime.now());
-		if (address != null) {
-			order.setAddressLabel(address.getLabel());
-			order.setAddressStreet(address.getStreet());
-			order.setAddressDetails(address.getDetails());
-			order.setAddressCity(address.getCity().getName());
-		}
+		order.setDeliveryMethod(session.getDeliveryMethod());
+		order.setRecipientName(session.getRecipientName());
+		order.setContactPhone(session.getContactPhone());
+		order.setAddressLabel(session.getAddressLabel());
+		order.setAddressStreet(session.getAddressStreet());
+		order.setAddressDetails(session.getAddressDetails());
+		order.setAddressCity(session.getAddressCity());
+		order.setSoftixClientId(session.getSoftixClientId());
+		order.setCurrency(session.getCurrency());
+		order.setPaidAt(paidAt);
 
-		for (CheckoutItemRequest item : request.items()) {
-			Product product = products.get(item.productId());
-			validateProduct(product, item.quantity());
-			BigDecimal unitPrice = product.getPrice();
-			BigDecimal lineTotal = unitPrice.multiply(BigDecimal.valueOf(item.quantity()));
-			subtotal = subtotal.add(lineTotal);
-
+		for (CheckoutSessionItem item : session.getItems()) {
 			OrderItem line = new OrderItem();
-			line.setProduct(product);
-			line.setSku(product.getSku());
-			line.setProductName(product.getName());
-			line.setBrand(product.getBrand() == null ? null : product.getBrand().getName());
-			line.setReference(product.getReference());
-			line.setColor(product.getColor());
-			line.setImageUrl(primaryImage(product));
-			line.setUnitPrice(unitPrice);
-			line.setQuantity(item.quantity());
-			line.setLineTotal(lineTotal);
+			line.setProduct(item.getProduct());
+			line.setSku(item.getSku());
+			line.setProductName(item.getProductName());
+			line.setBrand(item.getBrand());
+			line.setReference(item.getReference());
+			line.setColor(item.getColor());
+			line.setImageUrl(item.getImageUrl());
+			line.setUnitPrice(item.getUnitPrice());
+			line.setQuantity(item.getQuantity());
+			line.setLineTotal(item.getLineTotal());
 			order.addItem(line);
 		}
 
 		order.setItemCount(order.getItems().size());
-		order.setSubtotal(subtotal);
-		order.setShippingCost(SHIPPING_COST);
-		order.setTotal(subtotal.add(SHIPPING_COST));
+		order.setSubtotal(session.getSubtotal());
+		order.setShippingCost(session.getShippingCost());
+		order.setTotal(session.getTotal());
 		orderRepository.save(order);
 
 		Payment payment = new Payment();
 		payment.setOrder(order);
-		payment.setProvider(PaymentProvider.MOCK);
-		payment.setReference("MOCK-" + UUID.randomUUID());
-		payment.setProviderTransactionId("MOCK-TX-" + UUID.randomUUID());
+		payment.setProvider(provider);
+		payment.setReference(session.getReference());
+		payment.setProviderTransactionId(providerTransactionId);
 		payment.setStatus(PaymentStatus.APPROVED);
-		payment.setAmount(order.getTotal());
-		payment.setCurrency(CURRENCY);
-		payment.setPaidAt(LocalDateTime.now());
+		payment.setAmount(session.getTotal());
+		payment.setCurrency(session.getCurrency());
+		payment.setPaidAt(paidAt);
 		paymentRepository.save(payment);
 
-		return new CheckoutResponse(order.getId(), order.getOrderNumber(), order.getStatus(),
-				order.getTotal(), order.getCurrency());
-	}
-
-	private Address resolveAddress(CheckoutRequest request, User user) {
-		if (request.deliveryMethod() != DeliveryMethod.DELIVERY) {
-			return null;
-		}
-		if (request.addressId() == null) {
-			throw new ApiException(HttpStatus.BAD_REQUEST,
-					"Selecciona una dirección para la entrega a domicilio");
-		}
-		Address address = addressRepository.findByIdAndUser_Id(request.addressId(), user.getId())
-				.orElseThrow(() -> new ApiException(HttpStatus.BAD_REQUEST,
-						"La dirección seleccionada no existe"));
-		if (!Boolean.TRUE.equals(address.getCity().getIsActive())) {
-			throw new ApiException(HttpStatus.BAD_REQUEST,
-					"La ciudad de la dirección ya no está disponible");
-		}
-		return address;
-	}
-
-	private void validateProduct(Product product, Integer quantity) {
-		if (product == null) {
-			throw new ApiException(HttpStatus.BAD_REQUEST,
-					"Uno o más productos del carrito ya no existen");
-		}
-		if (product.getStatus() != ProductStatus.ACTIVE || Boolean.TRUE.equals(product.getSoftixMissing())) {
-			throw new ApiException(HttpStatus.CONFLICT,
-					"El producto " + product.getName() + " ya no está disponible");
-		}
-		if (quantity == null || quantity < 1) {
-			throw new ApiException(HttpStatus.BAD_REQUEST, "La cantidad debe ser mayor que cero");
-		}
-		int stock = product.getStock() == null ? 0 : product.getStock();
-		if (stock < quantity) {
-			throw new ApiException(HttpStatus.CONFLICT,
-					"No hay suficientes unidades de " + product.getName()
-							+ " (disponibles: " + stock + ")");
-		}
-		if (product.getPrice() == null) {
-			throw new ApiException(HttpStatus.BAD_REQUEST,
-					"El producto " + product.getName() + " no tiene precio configurado");
-		}
+		// La sesión queda completada en la misma transacción, de modo que el
+		// webhook de Wompi de la Fase 5 herede la misma idempotencia.
+		session.setStatus(CheckoutSessionStatus.COMPLETED);
+		session.setCompletedOrder(order);
+		session.setCompletedAt(java.time.Instant.now());
+		return order;
 	}
 
 	private String nextOrderNumber() {
@@ -328,20 +261,5 @@ public class OrderService {
 						item.getBrand(), item.getReference(), item.getColor(), item.getImageUrl(),
 						item.getUnitPrice(), item.getQuantity(), item.getLineTotal()))
 				.toList();
-	}
-
-	private String primaryImage(Product product) {
-		if (product.getImages() == null || product.getImages().isEmpty()) {
-			return null;
-		}
-		return product.getImages().stream()
-				.sorted(java.util.Comparator.comparing(ProductImage::getIsPrimary,
-						java.util.Comparator.nullsLast(java.util.Comparator.reverseOrder()))
-						.thenComparing(image -> image.getSortOrder() == null
-								? Integer.MAX_VALUE
-								: image.getSortOrder()))
-				.map(ProductImage::getImageUrl)
-				.findFirst()
-				.orElse(null);
 	}
 }

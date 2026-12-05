@@ -11,8 +11,9 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
 /**
- * Checkout simulado de la Fase 3. En Fase 4/5 este DTO se reemplaza por la
- * creación de la referencia Wompi y el pedido nace en el webhook.
+ * Solicitud para crear una sesión de checkout validada antes del pago. El
+ * cliente solo envía producto y cantidad; el backend resuelve SKU, precio y
+ * disponibilidad contra Softix.
  */
 public record CheckoutRequest(
 		@NotEmpty @Size(max = 50) List<@Valid CheckoutItemRequest> items,

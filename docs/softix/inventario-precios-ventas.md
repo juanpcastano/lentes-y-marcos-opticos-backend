@@ -2,10 +2,11 @@
 
 Verificado el 2026-11-14 y 2026-11-17 con lecturas en producción y pruebas de escritura en sandbox. Fuente de esquema: `https://api.softix.app/swagger/v1/swagger.json`.
 
-> Estado en el ecommerce (2026-12-05): la venta todavía no se registra desde el
-> checkout. El flujo actual es un pago simulado que crea el pedido local
-> (`provider = MOCK`) y deja `softix_sale_id` vacío. El registro de ventas es la
-> Fase 6 del plan.
+> Estado en el ecommerce (2026-12-05): el checkout ya crea una sesión validada
+> y consulta `available` y `monturas/lista/{sede}` en vivo antes del pago. La
+> venta todavía no se registra desde el checkout: el pago simulado crea el
+> pedido local (`provider = MOCK`) y deja `softix_sale_id` vacío. El registro de
+> ventas es la Fase 6 del plan.
 
 ## Endpoints
 
@@ -84,6 +85,11 @@ No existe endpoint para listar bodegas o ubicaciones, ni para órdenes de compra
 ## Carrito y revalidación
 
 Aplica al cargar el carrito y otra vez antes de cobrar.
+
+> Implementado en la Fase 4: `POST /api/checkout/sessions` consulta `available`
+> por SKU y `monturas/lista/{sede}` una vez, ajusta cantidades, avisa cambios de
+> precio y deja una sesión inmutable antes del pago. El pago simulado revalida
+> otra vez antes de crear el pedido.
 
 - **Stock:** `Inventories/available/{sku}`, una consulta por línea. Si el stock bajó, la cantidad se ajusta al nuevo máximo. Si llegó a cero, la línea pasa a "No disponibles" por agotado.
 - **Precio:** `monturas/lista/1` y `/2` (dos llamadas, sin importar cuántas líneas tenga el carrito), tomando el `valor` del SKU. Antes de cobrar se compara con el precio que muestra el carrito. Si cambió, el paso previo al pago muestra el precio y el total actualizados, y el cliente decide si paga. El botón de pago ya refleja el total nuevo. El servidor vuelve a comparar en el momento de cobrar: si el precio cambió otra vez, no cobra y pide revisar el total.
