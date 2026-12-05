@@ -2,6 +2,11 @@
 
 Verificado el 2026-11-14 y 2026-11-17 con lecturas en producción y pruebas de escritura en sandbox. Fuente de esquema: `https://api.softix.app/swagger/v1/swagger.json`.
 
+> Estado en el ecommerce (2026-12-05): la venta todavía no se registra desde el
+> checkout. El flujo actual es un pago simulado que crea el pedido local
+> (`provider = MOCK`) y deja `softix_sale_id` vacío. El registro de ventas es la
+> Fase 6 del plan.
+
 ## Endpoints
 
 | Uso | Endpoint | Notas |
